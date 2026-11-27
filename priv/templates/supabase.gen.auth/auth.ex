@@ -1,8 +1,8 @@
 defmodule <%= inspect auth_module %> do
   use <%= inspect web_module %>, :verified_routes
 
-  import Plug.Conn
   import Phoenix.Controller
+  import Plug.Conn
 
   alias Supabase.Auth
   alias Supabase.Auth.Admin
@@ -27,84 +27,117 @@ defmodule <%= inspect auth_module %> do
   if you are not using LiveView.
   """
 
-  <%= if "password" in strategy do %>
+<%= if "password" in strategy do %>
   @doc "Logs the User in using the password strategy.\n" <> @extra_login_doc
   def log_in_user_with_password(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_with_password(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_with_password(params)
+    |> login_with_session(conn, client, params)
   end
-  <% end %>
+<% end %>
 
-  <%= if "otp" in strategy do %>
-  @doc "Logs the User in using the otp strategy.\n" <> @extra_login_doc
+<%= if "otp" in strategy do %>
+  @doc """
+  Requests an OTP without creating an authenticated session.
+
+  Returns `{:ok, conn}` with the incoming connection unchanged. Auth errors are returned unchanged.
+  Use `verify_otp_and_log_in/3` to authenticate after the OTP is verified.
+  """
   def log_in_user_with_otp(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_with_otp(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_with_otp(params)
+    |> return_otp_result(conn)
   end
 
   @doc "Verifies an OTP token and logs the user in.\n" <> @extra_login_doc
   def verify_otp_and_log_in(conn, %Supabase.Client{} = client, params) do
-    case Auth.verify_otp(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.verify_otp(params)
+    |> login_with_session(conn, client, params)
   end
-  <% end %>
+<% end %>
 
-  <%= if "sso" in strategy do %>
-  @doc "Logs the User in using the sso strategy.\n" <> @extra_login_doc
+<%= if "sso" in strategy do %>
+  @doc """
+  Starts an SSO flow and redirects externally to the URL returned by Supabase.
+
+  Returns `{:ok, conn}` without creating a session. Auth errors are returned unchanged.
+  """
   def log_in_user_with_sso(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_with_sso(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_with_sso(params)
+    |> redirect_sso(conn)
   end
-  <% end %>
+<% end %>
 
-  <%= if "id_token" in strategy do %>
+<%= if "id_token" in strategy do %>
   @doc "Logs the User in using the id_token strategy.\n" <> @extra_login_doc
   def log_in_user_with_id_token(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_with_id_token(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_with_id_token(params)
+    |> login_with_session(conn, client, params)
   end
-  <% end %>
+<% end %>
 
-  <%= if "oauth" in strategy do %>
-  @doc "Logs the User in using the oauth strategy.\n" <> @extra_login_doc
+<%= if "oauth" in strategy do %>
+  @doc """
+  Starts an OAuth flow and redirects externally to the generated authorization URL.
+
+  Returns `{:ok, conn}` without creating a session. Auth errors are returned unchanged.
+  """
   def log_in_user_with_oauth(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_with_oauth(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_with_oauth(params)
+    |> redirect_oauth(conn)
   end
-  <% end %>
+<% end %>
 
-  <%= if "anon" in strategy do %>
+<%= if "anon" in strategy do %>
   @doc "Logs the User in using the anon strategy.\n" <> @extra_login_doc
   def log_in_user_anonymously(conn, %Supabase.Client{} = client, params \\ %{}) do
-    case Auth.sign_in_anonymously(client, params) do
-      {:ok, session} -> do_login(conn, client, session, params)
-      error -> error
-    end
+    client
+    |> Auth.sign_in_anonymously(params)
+    |> login_with_session(conn, client, params)
   end
-  <% end %>
+<% end %>
 
-  defp do_login(conn, client, session, params) do
+  defp do_login(conn, client, %Session{} = session, params) do
     user_return_to = get_session(conn, :user_return_to)
 
-    conn
-    |> renew_session()
-    |> put_token_in_session(client, session)
-    |> maybe_write_remember_me_cookie(session, params)
-    |> fetch_current_user(client, [])
-    |> redirect(to: user_return_to || signed_in_path())
+    conn =
+      conn
+      |> renew_session()
+      |> put_token_in_session(client, session)
+      |> maybe_write_remember_me_cookie(session, params)
+      |> fetch_current_user(client: client)
+      |> redirect(to: user_return_to || signed_in_path())
+
+    {:ok, conn}
   end
+
+  defp login_with_session({:ok, %Session{} = session}, conn, client, params) do
+    do_login(conn, client, session, params)
+  end
+
+  defp login_with_session({:error, _} = error, _conn, _client, _params), do: error
+
+  defp redirect_oauth({:ok, %{url: url}}, conn) when is_binary(url) do
+    {:ok, redirect(conn, external: url)}
+  end
+
+  defp redirect_oauth({:error, _} = error, _conn), do: error
+
+  defp redirect_sso({:ok, url}, conn) when is_binary(url) do
+    {:ok, redirect(conn, external: url)}
+  end
+
+  defp redirect_sso({:error, _} = error, _conn), do: error
+
+  defp return_otp_result(:ok, conn), do: {:ok, conn}
+
+  defp return_otp_result({:ok, message_id}, conn) when is_binary(message_id), do: {:ok, conn}
+
+  defp return_otp_result({:error, _} = error, _conn), do: error
 
   defp maybe_write_remember_me_cookie(conn, session, %{"remember_me" => "true"}) do
     put_resp_cookie(conn, @remember_me_cookie, session.access_token, @remember_me_options)
@@ -187,7 +220,7 @@ defmodule <%= inspect auth_module %> do
     end
   end
 
-  <%= if live? do %>
+<%= if live? do %>
   @doc """
   Handles mounting and authenticating the current_user in LiveViews.
 
@@ -275,7 +308,7 @@ defmodule <%= inspect auth_module %> do
       _ -> nil
     end
   end
-  <% end %>
+<% end %>
 
   @doc """
   Used for routes that require the user to not be authenticated.
@@ -318,5 +351,5 @@ defmodule <%= inspect auth_module %> do
 
   defp maybe_store_return_to(conn), do: conn
 
-  defp signed_in_path(), do: ~p"/"
+  defp signed_in_path, do: ~p"/"
 end
