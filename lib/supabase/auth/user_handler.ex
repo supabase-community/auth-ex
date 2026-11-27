@@ -102,10 +102,9 @@ defmodule Supabase.Auth.UserHandler do
       |> Auth.Request.base(@sso_uri)
       |> Request.with_body(body)
       |> Request.with_method(:post)
-      |> Request.with_query(%{"redirect_to" => body.redirect_to})
       |> Fetcher.request()
       |> then(fn
-        {:ok, resp} -> {:ok, resp["data"]["url"]}
+        {:ok, resp} -> {:ok, resp.body["url"]}
         err -> err
       end)
     end
@@ -117,10 +116,9 @@ defmodule Supabase.Auth.UserHandler do
       |> Auth.Request.base(@sso_uri)
       |> Request.with_body(body)
       |> Request.with_method(:post)
-      |> Request.with_query(%{"redirect_to" => body.redirect_to})
       |> Fetcher.request()
       |> then(fn
-        {:ok, resp} -> {:ok, resp.body["data"]["url"]}
+        {:ok, resp} -> {:ok, resp.body["url"]}
         err -> err
       end)
     end

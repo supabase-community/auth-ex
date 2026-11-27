@@ -98,7 +98,7 @@ defmodule Supabase.Auth.AuthTemplateTest do
 
     expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
       assert request.url.path =~ "/sso"
-      {:ok, %Finch.Response{status: 201, body: ~s({"data":{"url":"#{url}"}}), headers: []}}
+      {:ok, %Finch.Response{status: 201, body: ~s({"url":"#{url}"}), headers: []}}
     end)
 
     assert {:ok, conn} =

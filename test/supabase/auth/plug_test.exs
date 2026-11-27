@@ -80,7 +80,7 @@ defmodule Supabase.Auth.PlugTest do
         assert request.method == :post
         assert request.url.path =~ "/sso"
 
-        body = ~s({"data":{"url":"#{url}"}})
+        body = ~s({"url":"#{url}"})
         {:ok, %Finch.Response{status: 201, body: body, headers: []}}
       end)
 
