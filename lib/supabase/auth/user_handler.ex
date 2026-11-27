@@ -506,11 +506,9 @@ defmodule Supabase.Auth.UserHandler do
   This endpoint requires authentication.
   """
   def get_user_identities(%Client{} = client, access_token) when is_binary(access_token) do
-    client
-    |> Auth.Request.base(@single_user_uri <> @identities_uri)
-    |> Request.with_headers(%{"authorization" => "Bearer #{access_token}"})
-    |> Request.with_method(:get)
-    |> Fetcher.request()
+    with {:ok, response} <- get_user(client, access_token) do
+      {:ok, %{response | body: Map.get(response.body, "identities") || []}}
+    end
   end
 
   def get_user_identities(%Client{}, nil) do
