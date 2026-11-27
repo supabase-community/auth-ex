@@ -119,7 +119,7 @@ defmodule Supabase.Auth.PlugTest do
       expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
         assert request.method == :post
         assert request.url.path =~ "/otp"
-        body = ~s({"data":{"message_id":"message-123"}})
+        body = ~s({"message_id":"message-123"})
         {:ok, %Finch.Response{status: 200, body: body, headers: []}}
       end)
 

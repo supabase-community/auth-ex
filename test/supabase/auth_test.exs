@@ -297,13 +297,7 @@ defmodule Supabase.AuthTest do
                  "phone" => "+5522123456789"
                } = json.decode!(req.body)
 
-        body = """
-        {
-          "data": {
-            "message_id": "123"
-          }
-        }
-        """
+        body = ~s({"message_id":"123"})
 
         {:ok, %Finch.Response{status: 200, body: body, headers: []}}
       end)
@@ -335,13 +329,7 @@ defmodule Supabase.AuthTest do
                  "phone" => "+5522123456789"
                } = json.decode!(req.body)
 
-        body = """
-        {
-          "data": {
-            "message_id": "123"
-          }
-        }
-        """
+        body = ~s({"message_id":"123"})
 
         {:ok, %Finch.Response{status: 200, body: body, headers: []}}
       end)

@@ -68,7 +68,7 @@ defmodule Supabase.Auth.UserHandler do
       |> Fetcher.request()
       |> then(fn
         {:ok, resp} ->
-          if is_nil(signin.email), do: {:ok, resp.body["data"]["message_id"]}, else: :ok
+          if is_nil(signin.email), do: {:ok, resp.body["message_id"]}, else: :ok
 
         err ->
           err
@@ -86,7 +86,7 @@ defmodule Supabase.Auth.UserHandler do
       |> Fetcher.request()
       |> then(fn
         {:ok, resp} ->
-          if is_nil(signin.email), do: {:ok, resp.body["data"]["message_id"]}, else: :ok
+          if is_nil(signin.email), do: {:ok, resp.body["message_id"]}, else: :ok
 
         err ->
           err

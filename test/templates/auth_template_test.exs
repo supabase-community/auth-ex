@@ -132,7 +132,7 @@ defmodule Supabase.Auth.AuthTemplateTest do
   test "generated OTP SMS request returns the unchanged connection", %{client: client} do
     expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
       assert request.url.path =~ "/otp"
-      {:ok, %Finch.Response{status: 200, body: ~s({"data":{"message_id":"message-123"}}), headers: []}}
+      {:ok, %Finch.Response{status: 200, body: ~s({"message_id":"message-123"}), headers: []}}
     end)
 
     conn = test_conn()
