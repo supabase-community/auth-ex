@@ -18,7 +18,7 @@ defmodule Supabase.Auth.User.Factor do
   @type t :: %__MODULE__{
           id: Ecto.UUID.t(),
           friendly_name: String.t() | nil,
-          factor_type: :totp,
+          factor_type: :totp | :phone | :webauthn,
           status: :verified | :unverified,
           created_at: NaiveDateTime.t(),
           updated_at: NaiveDateTime.t()
@@ -28,7 +28,7 @@ defmodule Supabase.Auth.User.Factor do
   @primary_key {:id, :binary_id, autogenerate: false}
   embedded_schema do
     field(:friendly_name, :string)
-    field(:factor_type, Ecto.Enum, values: ~w[totp]a)
+    field(:factor_type, Ecto.Enum, values: ~w[totp phone webauthn]a)
     field(:status, Ecto.Enum, values: ~w[verified unverified]a)
 
     timestamps(inserted_at: :created_at)

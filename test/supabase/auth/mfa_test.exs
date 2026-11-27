@@ -418,15 +418,18 @@ defmodule Supabase.Auth.MFATest do
   end
 
   describe "list_factors/2" do
-    test "successfully lists all factors categorized by type", %{client: client} do
+    test "lists current server factors categorized by type", %{client: client} do
       factors = [
         verified_totp_factor_fixture(),
         phone_factor_fixture(),
         verified_webauthn_factor_fixture()
       ]
 
-      factor_structs = Enum.map(factors, &build_factor_struct/1)
-      session = session_fixture(user: %{factors: factor_structs})
+      server_factors = Enum.map(factors, &build_factor_struct/1)
+      stale_factor = build_factor_struct(verified_phone_factor_fixture(%{"id" => "stale-phone"}))
+      session = session_fixture(user: %{factors: [stale_factor]})
+
+      expect_get_user(server_factors, session.access_token)
 
       assert {:ok, result} = MFA.list_factors(client, session)
 
@@ -438,10 +441,15 @@ defmodule Supabase.Auth.MFATest do
       [totp_factor] = result.totp
       assert totp_factor.factor_type == :totp
       assert totp_factor.status == :verified
+      refute Enum.any?(result.all, &(&1.id == "stale-phone"))
     end
 
-    test "returns empty lists when no factors exist", %{client: client} do
-      session = session_fixture(user: %{factors: []})
+    test "returns empty lists when the server has no factors and session user is nil", %{
+      client: client
+    } do
+      session = Map.put(session_fixture(), :user, nil)
+
+      expect_get_user([], session.access_token)
 
       assert {:ok, result} = MFA.list_factors(client, session)
 
@@ -451,31 +459,21 @@ defmodule Supabase.Auth.MFATest do
       assert result.webauthn == []
     end
 
-    test "only includes verified factors in type-specific lists", %{client: client} do
-      factors = [
-        verified_totp_factor_fixture(%{"id" => "totp-1"}),
-        totp_factor_fixture(%{"id" => "totp-2", "status" => "unverified"}),
-        verified_phone_factor_fixture(%{"id" => "phone-1"})
-      ]
+    test "propagates get_user errors", %{client: client} do
+      session = session_fixture()
 
-      factor_structs = Enum.map(factors, &build_factor_struct/1)
-      session = session_fixture(user: %{factors: factor_structs})
+      expect_get_user_error(session.access_token)
 
-      assert {:ok, result} = MFA.list_factors(client, session)
-
-      # All factors in 'all' list
-      assert length(result.all) == 3
-
-      # Only verified in type-specific lists
-      assert length(result.totp) == 1
-      assert length(result.phone) == 1
+      assert {:error, %Supabase.Error{}} = MFA.list_factors(client, session)
     end
   end
 
   describe "get_authenticator_assurance_level/2" do
-    test "returns AAL1 for user without MFA", %{client: client} do
+    test "returns AAL1 for user without server factors", %{client: client} do
       jwt_token = jwt_token_fixture(aal: "aal1", amr: ["password"])
-      session = session_fixture(access_token: jwt_token, user: %{factors: []})
+      session = [access_token: jwt_token] |> session_fixture() |> Map.put(:user, nil)
+
+      expect_get_user([], jwt_token)
 
       assert {:ok, result} = MFA.get_authenticator_assurance_level(client, session)
 
@@ -484,12 +482,12 @@ defmodule Supabase.Auth.MFATest do
       assert result.current_authentication_methods == ["password"]
     end
 
-    test "returns AAL2 for user with verified MFA", %{client: client} do
+    test "returns AAL2 with server verified factors", %{client: client} do
       jwt_token = jwt_token_fixture(aal: "aal2", amr: ["password", "totp"])
+      server_factor = build_factor_struct(verified_totp_factor_fixture())
+      session = session_fixture(access_token: jwt_token, user: %{factors: []})
 
-      verified_factor = build_factor_struct(verified_totp_factor_fixture())
-
-      session = session_fixture(access_token: jwt_token, user: %{factors: [verified_factor]})
+      expect_get_user([server_factor], jwt_token)
 
       assert {:ok, result} = MFA.get_authenticator_assurance_level(client, session)
 
@@ -498,14 +496,12 @@ defmodule Supabase.Auth.MFATest do
       assert result.current_authentication_methods == ["password", "totp"]
     end
 
-    test "returns AAL1 with next level AAL2 when user has unverified factors", %{
-      client: client
-    } do
+    test "returns next level AAL2 for AAL1 JWT with server verified factors", %{client: client} do
       jwt_token = jwt_token_fixture(aal: "aal1", amr: ["password"])
+      server_factor = build_factor_struct(verified_totp_factor_fixture())
+      session = session_fixture(access_token: jwt_token, user: %{factors: []})
 
-      verified_factor = build_factor_struct(verified_totp_factor_fixture())
-
-      session = session_fixture(access_token: jwt_token, user: %{factors: [verified_factor]})
+      expect_get_user([server_factor], jwt_token)
 
       assert {:ok, result} = MFA.get_authenticator_assurance_level(client, session)
 
@@ -513,12 +509,62 @@ defmodule Supabase.Auth.MFATest do
       assert result.next_level == :aal2
     end
 
+    test "ignores stale verified session factors missing from the server", %{client: client} do
+      jwt_token = jwt_token_fixture(aal: "aal1", amr: ["password"])
+      stale_factor = build_factor_struct(verified_totp_factor_fixture())
+      session = session_fixture(access_token: jwt_token, user: %{factors: [stale_factor]})
+
+      expect_get_user([], jwt_token)
+
+      assert {:ok, result} = MFA.get_authenticator_assurance_level(client, session)
+
+      assert result.current_level == :aal1
+      assert result.next_level == :aal1
+    end
+
+    test "propagates get_user errors", %{client: client} do
+      jwt_token = jwt_token_fixture(aal: "aal1", amr: ["password"])
+      session = session_fixture(access_token: jwt_token)
+
+      expect_get_user_error(jwt_token)
+
+      assert {:error, %Supabase.Error{}} =
+               MFA.get_authenticator_assurance_level(client, session)
+    end
+
     test "returns error for invalid JWT", %{client: client} do
-      session = session_fixture(access_token: "invalid-jwt-token", user: %{factors: []})
+      session = session_fixture(access_token: "invalid-jwt-token")
 
       assert {:error, :invalid_jwt_format} =
                MFA.get_authenticator_assurance_level(client, session)
     end
+  end
+
+  defp expect_get_user(factors, access_token) do
+    response_body = user_fixture_json(factors: factors)
+
+    expect(@mock, :request, fn %Request{} = req, _opts ->
+      assert req.method == :get
+      assert req.url.path == "/auth/v1/user"
+      assert {"authorization", "Bearer #{access_token}"} in req.headers
+
+      {:ok, %Finch.Response{status: 200, body: response_body, headers: []}}
+    end)
+  end
+
+  defp expect_get_user_error(access_token) do
+    expect(@mock, :request, fn %Request{} = req, _opts ->
+      assert req.method == :get
+      assert req.url.path == "/auth/v1/user"
+      assert {"authorization", "Bearer #{access_token}"} in req.headers
+
+      {:ok,
+       %Finch.Response{
+         status: 401,
+         body: ~s|{"message":"Invalid JWT","code":401}|,
+         headers: []
+       }}
+    end)
   end
 
   # Helper function to build Factor structs from fixture maps
