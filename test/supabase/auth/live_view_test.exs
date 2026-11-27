@@ -4,6 +4,7 @@ defmodule Supabase.Auth.LiveViewTest do
   import Mox
   import Supabase.Auth.UserFixture
 
+  alias Supabase.Auth.User
   alias Supabase.Fetcher.Request
 
   @moduletag capture_log: true
@@ -46,6 +47,40 @@ defmodule Supabase.Auth.LiveViewTest do
     end
   end
 
+  describe "update_user/3" do
+    test "updates the current user from the PUT response", %{client: client} do
+      expect(@mock, :request, fn %Request{} = request, _opts ->
+        assert request.method == :put
+        assert request.url.path =~ "/user"
+        assert Request.get_header(request, "authorization") == "Bearer access-token"
+
+        assert %{"email" => "updated@example.com"} =
+                 Supabase.json_library().decode!(request.body)
+
+        {:ok,
+         %Finch.Response{
+           status: 200,
+           body: user_fixture_json(email: "updated@example.com"),
+           headers: []
+         }}
+      end)
+
+      socket =
+        build_socket(%{
+          current_user: user_fixture(),
+          user_token: "access-token"
+        })
+
+      assert {:ok, returned_socket} =
+               Supabase.Auth.update_user(client, socket, %{email: "updated@example.com"})
+
+      assert %User{email: "updated@example.com"} =
+               returned_socket.assigns.current_user
+
+      assert returned_socket.assigns.user_token == "access-token"
+    end
+  end
+
   describe "on_mount :mount_current_user" do
     test "assigns current_user when user_token is in session", %{client: client} do
       expect(@mock, :request, fn %Request{} = req, _opts ->
@@ -60,7 +95,7 @@ defmodule Supabase.Auth.LiveViewTest do
       session = %{"user_token" => "some-access-token"}
 
       assert {:cont, socket} = TestAuth.on_mount(:mount_current_user, %{}, session, socket)
-      assert %Supabase.Auth.User{id: "123"} = socket.assigns.current_user
+      assert %User{id: "123"} = socket.assigns.current_user
       assert socket.assigns.user_token == "some-access-token"
     end
 

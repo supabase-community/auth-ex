@@ -56,6 +56,71 @@ defmodule Supabase.Auth.PlugTest do
     end
   end
 
+  describe "update_user/3" do
+    test "updates the current user using a PUT request with PKCE fields" do
+      client =
+        Supabase.init_client!("https://localhost:54321", "test-api-key", auth: [flow_type: :pkce])
+
+      expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+        assert request.method == :put
+        assert request.url.path =~ "/user"
+        assert Request.get_header(request, "authorization") == "Bearer access-token"
+        assert Request.get_query_param(request, "redirect_to") == "https://app.example/email-change"
+
+        assert %{
+                 "code_challenge" => challenge,
+                 "code_challenge_method" => "s256",
+                 "email" => "updated@example.com",
+                 "email_redirect_to" => "https://app.example/email-change"
+               } = Supabase.json_library().decode!(request.body)
+
+        assert is_binary(challenge)
+        refute challenge == ""
+
+        {:ok,
+         %Finch.Response{
+           status: 200,
+           body: user_fixture_json(email: "updated@example.com"),
+           headers: []
+         }}
+      end)
+
+      conn =
+        test_conn()
+        |> assign(:current_user, user_fixture())
+        |> put_session(:user_token, "access-token")
+
+      assert {:ok, returned_conn} =
+               UserAuth.update_user(conn, client, %{
+                 email: "updated@example.com",
+                 email_redirect_to: "https://app.example/email-change"
+               })
+
+      assert %Supabase.Auth.User{email: "updated@example.com"} =
+               returned_conn.assigns.current_user
+
+      assert get_session(returned_conn, :user_token) == "access-token"
+    end
+
+    test "returns update errors unchanged", %{client: client} do
+      expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+        assert request.method == :put
+        assert request.url.path =~ "/user"
+        assert Request.get_header(request, "authorization") == "Bearer access-token"
+
+        {:ok, %Finch.Response{status: 401, body: ~s({"message":"invalid token"}), headers: []}}
+      end)
+
+      conn =
+        test_conn()
+        |> assign(:current_user, user_fixture())
+        |> put_session(:user_token, "access-token")
+
+      assert {:error, %Supabase.Error{}} =
+               UserAuth.update_user(conn, client, %{email: "updated@example.com"})
+    end
+  end
+
   describe "log_in_with_oauth/3" do
     test "redirects externally without authenticating", %{client: client} do
       params = %{provider: :github, options: %{redirect_to: "https://app.example/callback"}}

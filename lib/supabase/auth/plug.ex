@@ -171,13 +171,7 @@ if Code.ensure_loaded?(Plug) do
         Requires an active session.
         """
         def update_user(conn, %Supabase.Client{} = client, params) do
-          user_token = get_session(conn, :user_token)
-          session = %Session{access_token: user_token}
-
-          case Auth.update_user(client, session, params) do
-            {:ok, user} -> {:ok, assign(conn, :current_user, user)}
-            {:error, error} -> {:error, error}
-          end
+          Auth.update_user(client, conn, params)
         end
 
         defp do_login(conn, client, %Session{} = session, params) do

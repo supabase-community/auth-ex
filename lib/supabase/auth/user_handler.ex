@@ -277,23 +277,13 @@ defmodule Supabase.Auth.UserHandler do
         client
         |> Auth.Request.base(@single_user_uri)
         |> Request.with_headers(%{"authorization" => "Bearer #{access_token}"})
-        |> Request.with_method(:post)
+        |> Request.with_method(:put)
         |> Request.with_body(body)
         |> Request.with_query(%{"redirect_to" => params[:email_redirect_to]})
 
-      session = %{"user_token" => access_token}
-      auth_module = Auth.get_auth_module!()
-
-      with {:ok, _} <- Fetcher.request(builder) do
-        cond do
-          Code.ensure_loaded?(Plug) and is_struct(conn, Plug.Conn) ->
-            # For Plug connections
-            {:ok, auth_module.fetch_current_user(conn, nil)}
-
-          Code.ensure_loaded?(Socket) and is_struct(conn, Socket) ->
-            # For Phoenix LiveView sockets
-            {:ok, auth_module.mount_current_user(session, conn)}
-        end
+      with {:ok, resp} <- Fetcher.request(builder),
+           {:ok, user} <- User.parse(resp.body) do
+        {:ok, assign_current_user(conn, user)}
       end
     end
 
@@ -311,21 +301,24 @@ defmodule Supabase.Auth.UserHandler do
         client
         |> Auth.Request.base(@single_user_uri)
         |> Request.with_headers(%{"authorization" => "Bearer #{access_token}"})
-        |> Request.with_method(:post)
+        |> Request.with_method(:put)
         |> Request.with_body(params)
         |> Request.with_query(%{"redirect_to" => params[:email_redirect_to]})
 
-      session = %{"user_token" => access_token}
-      auth_module = Auth.get_auth_module!()
+      with {:ok, resp} <- Fetcher.request(builder),
+           {:ok, user} <- User.parse(resp.body) do
+        {:ok, assign_current_user(conn, user)}
+      end
+    end
 
-      with {:ok, _} <- Fetcher.request(builder) do
-        cond do
-          Code.ensure_loaded?(Plug) and is_struct(conn, Plug.Conn) ->
-            {:ok, auth_module.fetch_current_user(conn, nil)}
+    defp assign_current_user(conn, user) do
+      cond do
+        Code.ensure_loaded?(Plug) and is_struct(conn, Plug.Conn) ->
+          Plug.Conn.assign(conn, :current_user, user)
 
-          Code.ensure_loaded?(Socket) and is_struct(conn, Socket) ->
-            {:ok, auth_module.mount_current_user(session, conn)}
-        end
+        Code.ensure_loaded?(Socket) and is_struct(conn, Socket) ->
+          # Keep Phoenix optional for applications that install only Plug.
+          apply(Phoenix.Component, :assign, [conn, :current_user, user])
       end
     end
   end
