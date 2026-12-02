@@ -89,33 +89,49 @@ if Code.ensure_loaded?(Plug) do
         For more information on how Supabase login with email and password works, check `Supabase.Auth.sign_in_with_password/2`
         """
         def log_in_with_password(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.sign_in_with_password(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.sign_in_with_password(params)
+          |> login_with_session(conn, client, params)
         end
 
         def log_in_with_id_token(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.sign_in_with_id_token(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.sign_in_with_id_token(params)
+          |> login_with_session(conn, client, params)
         end
 
+        @doc """
+        Starts an OAuth flow and redirects externally to the generated authorization URL.
+
+        Returns `{:ok, conn}` without creating a session. Auth errors are returned unchanged.
+        """
         def log_in_with_oauth(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.sign_in_with_oauth(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.sign_in_with_oauth(params)
+          |> redirect_oauth(conn)
         end
 
+        @doc """
+        Starts an SSO flow and redirects externally to the URL returned by Supabase.
+
+        Returns `{:ok, conn}` without creating a session. Auth errors are returned unchanged.
+        """
         def log_in_with_sso(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.sign_in_with_sso(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.sign_in_with_sso(params)
+          |> redirect_sso(conn)
         end
 
+        @doc """
+        Requests an OTP without creating an authenticated session.
+
+        On success returns `{:ok, conn}` with the connection unchanged. Auth errors are returned
+        unchanged. Use `verify_otp_and_log_in/3` to authenticate after the OTP is verified.
+        """
         def log_in_with_otp(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.sign_in_with_otp(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.sign_in_with_otp(params)
+          |> return_otp_result(conn)
         end
 
         @doc """
@@ -124,9 +140,9 @@ if Code.ensure_loaded?(Plug) do
         For more information on how Supabase OTP verification works, check `Supabase.Auth.verify_otp/2`
         """
         def verify_otp_and_log_in(conn, %Supabase.Client{} = client, params \\ %{}) do
-          with {:ok, session} <- Auth.verify_otp(client, params) do
-            do_login(conn, client, session, params)
-          end
+          client
+          |> Auth.verify_otp(params)
+          |> login_with_session(conn, client, params)
         end
 
         @doc """
@@ -155,24 +171,45 @@ if Code.ensure_loaded?(Plug) do
         Requires an active session.
         """
         def update_user(conn, %Supabase.Client{} = client, params) do
-          user_token = get_session(conn, :user_token)
-          session = %Session{access_token: user_token}
-
-          case Auth.update_user(client, session, params) do
-            {:ok, user} -> {:ok, assign(conn, :current_user, user)}
-            {:error, error} -> {:error, error}
-          end
+          Auth.update_user(client, conn, params)
         end
 
-        defp do_login(conn, client, session, params) do
+        defp do_login(conn, client, %Session{} = session, params) do
           user_return_to = get_session(conn, :user_return_to)
 
-          conn
-          |> renew_session()
-          |> put_token_in_session(client, session.access_token)
-          |> maybe_write_session_cookie(session, params)
-          |> redirect(to: user_return_to || @signed_in_path)
+          conn =
+            conn
+            |> renew_session()
+            |> put_token_in_session(client, session)
+            |> maybe_write_session_cookie(session, params)
+            |> redirect(to: user_return_to || @signed_in_path)
+
+          {:ok, conn}
         end
+
+        defp login_with_session({:ok, %Session{} = session}, conn, client, params) do
+          do_login(conn, client, session, params)
+        end
+
+        defp login_with_session({:error, _} = error, _conn, _client, _params), do: error
+
+        defp redirect_oauth({:ok, %{url: url}}, conn) when is_binary(url) do
+          {:ok, redirect(conn, external: url)}
+        end
+
+        defp redirect_oauth({:error, _} = error, _conn), do: error
+
+        defp redirect_sso({:ok, url}, conn) when is_binary(url) do
+          {:ok, redirect(conn, external: url)}
+        end
+
+        defp redirect_sso({:error, _} = error, _conn), do: error
+
+        defp return_otp_result(:ok, conn), do: {:ok, conn}
+
+        defp return_otp_result({:ok, message_id}, conn) when is_binary(message_id), do: {:ok, conn}
+
+        defp return_otp_result({:error, _} = error, _conn), do: error
 
         defp renew_session(conn) do
           conn

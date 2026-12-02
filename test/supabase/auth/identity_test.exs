@@ -124,36 +124,44 @@ defmodule Supabase.Auth.IdentityTest do
     test "successfully gets user identities", %{client: client, json: json} do
       session = %Session{access_token: "test-token"}
 
-      identities_json =
-        json.encode!([
-          %{
-            id: "ident_1",
-            identity_id: "22222222-2222-2222-2222-222222222222",
-            email: "user@github.com",
-            user_id: "user_123",
-            identity_data: %{email: "user@github.com"},
-            provider: "github",
-            created_at: "2023-01-01T00:00:00Z",
-            updated_at: "2023-01-01T00:00:00Z"
-          },
-          %{
-            id: "ident_2",
-            identity_id: "33333333-3333-3333-3333-333333333333",
-            email: "user@google.com",
-            user_id: "user_123",
-            identity_data: %{email: "user@google.com"},
-            provider: "google",
-            created_at: "2023-01-01T00:00:00Z",
-            updated_at: "2023-01-01T00:00:00Z"
-          }
-        ])
+      user_json =
+        json.encode!(%{
+          id: "user_123",
+          aud: "authenticated",
+          email: "user@example.com",
+          app_metadata: %{provider: "github", providers: ["github", "google"]},
+          user_metadata: %{},
+          created_at: "2023-01-01T00:00:00Z",
+          identities: [
+            %{
+              id: "ident_1",
+              identity_id: "22222222-2222-2222-2222-222222222222",
+              email: "user@github.com",
+              user_id: "user_123",
+              identity_data: %{email: "user@github.com"},
+              provider: "github",
+              created_at: "2023-01-01T00:00:00Z",
+              updated_at: "2023-01-01T00:00:00Z"
+            },
+            %{
+              id: "ident_2",
+              identity_id: "33333333-3333-3333-3333-333333333333",
+              email: "user@google.com",
+              user_id: "user_123",
+              identity_data: %{email: "user@google.com"},
+              provider: "google",
+              created_at: "2023-01-01T00:00:00Z",
+              updated_at: "2023-01-01T00:00:00Z"
+            }
+          ]
+        })
 
       expect(@mock, :request, fn %Request{} = req, _opts ->
         assert req.method == :get
-        assert req.url.path =~ "/user/identities"
+        assert req.url.path == "/auth/v1/user"
         assert Request.get_header(req, "authorization") == "Bearer test-token"
 
-        {:ok, %Finch.Response{body: identities_json, status: 200, headers: []}}
+        {:ok, %Finch.Response{body: user_json, status: 200, headers: []}}
       end)
 
       assert {:ok, identities} = Auth.get_user_identities(client, session)
@@ -172,6 +180,21 @@ defmodule Supabase.Auth.IdentityTest do
       assert google.id == "ident_2"
       assert google.identity_id == "33333333-3333-3333-3333-333333333333"
       assert google.email == "user@google.com"
+    end
+
+    test "returns an empty list when the user has no identities", %{client: client, json: json} do
+      session = %Session{access_token: "test-token"}
+      user_json = json.encode!(%{id: "user_123", identities: []})
+
+      expect(@mock, :request, fn %Request{} = req, _opts ->
+        assert req.method == :get
+        assert req.url.path == "/auth/v1/user"
+        assert Request.get_header(req, "authorization") == "Bearer test-token"
+
+        {:ok, %Finch.Response{body: user_json, status: 200, headers: []}}
+      end)
+
+      assert {:ok, []} = Auth.get_user_identities(client, session)
     end
 
     test "returns an error when not authenticated", %{client: client} do

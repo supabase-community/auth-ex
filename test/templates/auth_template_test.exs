@@ -1,154 +1,153 @@
 defmodule Supabase.Auth.AuthTemplateTest do
-  use ExUnit.Case
+  use ExUnit.Case, async: true
 
+  import Mox
   import Phoenix.ConnTest
   import Plug.Conn
+  import Supabase.Auth.SessionFixture
+  import Supabase.Auth.UserFixture
 
-  alias Supabase.Auth.Session
-  alias Supabase.Auth.User
+  alias Supabase.Auth.AuthTemplateTest.GeneratedAuth
+  alias Supabase.Fetcher.Request
+
+  setup :verify_on_exit!
+
+  setup do
+    {:ok, client: Supabase.init_client!("https://localhost:54321", "test-api-key")}
+  end
 
   defmodule TestWeb do
     @moduledoc false
-    def verified_routes do
-      %{}
+
+    defmacro __using__(:verified_routes) do
+      quote do
+        import Supabase.Auth.AuthTemplateTest.TestWeb, only: [sigil_p: 2]
+      end
     end
+
+    defmacro sigil_p({:<<>>, _meta, [path]}, _modifiers), do: path
   end
 
-  defmodule TestWeb.Auth do
+  defmodule Endpoint do
     @moduledoc false
-    import Phoenix.Controller
-    import Plug.Conn
 
-    @max_age 60 * 60 * 24 * 60
-    @remember_me_cookie "_test_app_user_remember_me"
-    @remember_me_options [sign: true, max_age: @max_age, same_site: "Lax"]
-
-    def log_in_user_with_password(conn, params \\ %{}) do
-      session = %Session{
-        access_token: "test_token_123",
-        refresh_token: "refresh_token_123",
-        expires_in: 3600,
-        token_type: "bearer"
-      }
-
-      do_login(conn, session, params)
-    end
-
-    defp do_login(conn, session, params) do
-      user_return_to = get_session(conn, :user_return_to)
-
-      conn
-      |> renew_session()
-      |> put_token_in_session(session.access_token)
-      |> maybe_write_remember_me_cookie(session, params)
-      |> fetch_current_user([])
-      |> redirect(to: user_return_to || signed_in_path())
-    end
-
-    defp maybe_write_remember_me_cookie(conn, session, %{"remember_me" => "true"}) do
-      put_resp_cookie(conn, @remember_me_cookie, session.access_token, @remember_me_options)
-    end
-
-    defp maybe_write_remember_me_cookie(conn, _session, _params) do
-      conn
-    end
-
-    defp renew_session(conn) do
-      conn
-      |> configure_session(renew: true)
-      |> clear_session()
-    end
-
-    def fetch_current_user(conn, _opts) do
-      {user_token, conn} = ensure_user_token(conn)
-      user = user_token && fetch_user_from_session_token(user_token)
-      assign(conn, :current_user, user)
-    end
-
-    defp fetch_user_from_session_token("test_token_123") do
-      %User{
-        id: "123",
-        email: "test@example.com",
-        role: "authenticated"
-      }
-    end
-
-    defp fetch_user_from_session_token(_), do: nil
-
-    defp ensure_user_token(conn) do
-      if token = get_session(conn, :user_token) do
-        {token, conn}
-      else
-        conn = fetch_cookies(conn, signed: [@remember_me_cookie])
-        token = conn.cookies[@remember_me_cookie]
-
-        if token do
-          {token, put_token_in_session(conn, token)}
-        else
-          {nil, conn}
-        end
-      end
-    end
-
-    def redirect_if_user_is_authenticated(conn, _opts) do
-      if conn.assigns[:current_user] do
-        conn
-        |> redirect(to: signed_in_path())
-        |> halt()
-      else
-        conn
-      end
-    end
-
-    defp put_token_in_session(conn, token) do
-      conn
-      |> put_session(:user_token, token)
-      |> put_session(:live_socket_id, "users_sessions:\#{Base.url_encode64(token)}")
-    end
-
-    defp signed_in_path, do: "/"
+    def broadcast(_topic, _event, _payload), do: :ok
   end
 
-  describe "authentication flow" do
-    setup do
-      conn = Plug.Test.init_test_session(Phoenix.ConnTest.build_conn(), %{})
-      {:ok, conn: conn}
-    end
+  template_path = Path.expand("../../priv/templates/supabase.gen.auth/auth.ex", __DIR__)
+  auth_module = Module.concat(__MODULE__, "GeneratedAuth")
 
-    test "login sets user in session and assigns", %{conn: conn} do
-      conn = TestWeb.Auth.log_in_user_with_password(conn, %{})
+  source =
+    EEx.eval_file(template_path,
+      auth_module: auth_module,
+      web_module: Supabase.Auth.AuthTemplateTest.TestWeb,
+      strategy: ["password", "otp", "sso", "id_token", "oauth", "anon"],
+      live?: false,
+      web_app_name: :test_app_web,
+      endpoint_module: Supabase.Auth.AuthTemplateTest.Endpoint
+    )
 
-      assert get_session(conn, :user_token) == "test_token_123"
+  _compiled_modules = Code.compile_string(source, template_path)
 
-      assert conn.assigns[:current_user]
-      assert conn.assigns.current_user.email == "test@example.com"
-    end
+  test "generated password login returns the authenticated connection", %{client: client} do
+    expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+      assert request.url.path =~ "/token"
+      body = session_fixture_json(access_token: "template-access", refresh_token: "template-refresh")
+      {:ok, %Finch.Response{status: 201, body: body, headers: []}}
+    end)
 
-    test "fetch_current_user loads user from session", %{conn: conn} do
-      conn = put_session(conn, :user_token, "test_token_123")
+    expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+      assert request.url.path =~ "/user"
+      body = user_fixture_json(id: "template-user")
+      {:ok, %Finch.Response{status: 200, body: body, headers: []}}
+    end)
 
-      conn = TestWeb.Auth.fetch_current_user(conn, [])
+    assert {:ok, conn} =
+             apply(GeneratedAuth, :log_in_user_with_password, [
+               test_conn(),
+               client,
+               %{
+                 email: "user@example.com",
+                 password: "secret"
+               }
+             ])
 
-      assert conn.assigns[:current_user]
-      assert conn.assigns.current_user.email == "test@example.com"
-    end
+    assert get_session(conn, :user_token) == "template-access"
+    assert get_session(conn, :refresh_token) == "template-refresh"
+    assert conn.status == 302
+  end
 
-    test "redirect_if_user_is_authenticated redirects when user is logged in", %{conn: conn} do
-      conn =
-        conn
-        |> put_session(:user_token, "test_token_123")
-        |> TestWeb.Auth.fetch_current_user([])
+  test "generated OAuth login externally redirects without authenticating", %{client: client} do
+    params = %{provider: :github}
+    {:ok, %{url: url}} = Supabase.Auth.sign_in_with_oauth(client, params)
 
-      conn = TestWeb.Auth.redirect_if_user_is_authenticated(conn, [])
+    assert {:ok, conn} =
+             apply(GeneratedAuth, :log_in_user_with_oauth, [
+               test_conn(),
+               client,
+               params
+             ])
 
-      assert conn.halted
-      assert redirected_to(conn) == "/"
-    end
+    assert get_resp_header(conn, "location") == [url]
+    assert get_session(conn, :user_token) == nil
+    assert get_session(conn, :refresh_token) == nil
+  end
 
-    test "redirect_if_user_is_authenticated allows access when no user", %{conn: conn} do
-      conn = TestWeb.Auth.redirect_if_user_is_authenticated(conn, [])
+  test "generated SSO login externally redirects without authenticating", %{client: client} do
+    url = "https://identity.example/sso"
 
-      refute conn.halted
-    end
+    expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+      assert request.url.path =~ "/sso"
+      {:ok, %Finch.Response{status: 201, body: ~s({"url":"#{url}"}), headers: []}}
+    end)
+
+    assert {:ok, conn} =
+             apply(GeneratedAuth, :log_in_user_with_sso, [
+               test_conn(),
+               client,
+               %{provider_id: "provider-123"}
+             ])
+
+    assert get_resp_header(conn, "location") == [url]
+    assert get_session(conn, :user_token) == nil
+    assert get_session(conn, :refresh_token) == nil
+  end
+
+  test "generated OTP request returns the unchanged connection", %{client: client} do
+    expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+      assert request.url.path =~ "/otp"
+      {:ok, %Finch.Response{status: 200, body: "{}", headers: []}}
+    end)
+
+    conn = test_conn()
+
+    assert {:ok, ^conn} =
+             apply(GeneratedAuth, :log_in_user_with_otp, [
+               conn,
+               client,
+               %{email: "user@example.com"}
+             ])
+  end
+
+  test "generated OTP SMS request returns the unchanged connection", %{client: client} do
+    expect(TestHTTPClient, :request, fn %Request{} = request, _opts ->
+      assert request.url.path =~ "/otp"
+      {:ok, %Finch.Response{status: 200, body: ~s({"message_id":"message-123"}), headers: []}}
+    end)
+
+    conn = test_conn()
+
+    assert {:ok, ^conn} =
+             apply(GeneratedAuth, :log_in_user_with_otp, [
+               conn,
+               client,
+               %{phone: "+15555550123"}
+             ])
+  end
+
+  defp test_conn do
+    conn = Map.put(build_conn(), :secret_key_base, String.duplicate("a", 64))
+
+    Plug.Test.init_test_session(conn, %{})
   end
 end

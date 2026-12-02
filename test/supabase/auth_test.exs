@@ -297,13 +297,7 @@ defmodule Supabase.AuthTest do
                  "phone" => "+5522123456789"
                } = json.decode!(req.body)
 
-        body = """
-        {
-          "data": {
-            "message_id": "123"
-          }
-        }
-        """
+        body = ~s({"message_id":"123"})
 
         {:ok, %Finch.Response{status: 200, body: body, headers: []}}
       end)
@@ -335,13 +329,7 @@ defmodule Supabase.AuthTest do
                  "phone" => "+5522123456789"
                } = json.decode!(req.body)
 
-        body = """
-        {
-          "data": {
-            "message_id": "123"
-          }
-        }
-        """
+        body = ~s({"message_id":"123"})
 
         {:ok, %Finch.Response{status: 200, body: body, headers: []}}
       end)
@@ -505,18 +493,19 @@ defmodule Supabase.AuthTest do
       expect(@mock, :request, fn %Request{} = req, _opts ->
         assert req.method == :post
         assert req.url.path =~ "/sso"
+        refute Request.get_query_param(req, "redirect_to")
 
         assert %{
                  "data" => %{},
                  "gotrue_meta_security" => %{"captcha_token" => "123"},
-                 "provider_id" => "apple"
+                 "provider_id" => "apple",
+                 "redirect_to" => "http://localhost:3000",
+                 "skip_http_redirect" => true
                } = json.decode!(req.body)
 
         body = """
         {
-          "data": {
-            "url": "http://localhost:3000"
-          }
+          "url": "http://localhost:3000"
         }
         """
 
@@ -535,22 +524,56 @@ defmodule Supabase.AuthTest do
       expect(@mock, :request, fn %Request{} = req, _opts ->
         assert req.method == :post
         assert req.url.path =~ "/sso"
+        refute Request.get_query_param(req, "redirect_to")
 
         assert %{
                  "data" => %{},
                  "gotrue_meta_security" => %{"captcha_token" => "123"},
-                 "domain" => "example.org"
+                 "domain" => "example.org",
+                 "redirect_to" => "http://localhost:3000",
+                 "skip_http_redirect" => true
                } = json.decode!(req.body)
 
         body = """
         {
-          "data": {
-            "url": "http://localhost:3000/sso"
-          }
+          "url": "http://localhost:3000/sso"
         }
         """
 
         {:ok, %Finch.Response{status: 201, body: body, headers: []}}
+      end)
+
+      assert {:ok, "http://localhost:3000/sso"} = Auth.sign_in_with_sso(client, data)
+    end
+
+    test "supports PKCE SSO requests", %{json: json} do
+      client =
+        Supabase.init_client!("https://localhost:54321", "test-api-key", auth: [flow_type: :pkce])
+
+      data = %{
+        provider_id: "apple",
+        options: %{captcha_token: "123", redirect_to: "http://localhost:3000"}
+      }
+
+      expect(@mock, :request, fn %Request{} = req, _opts ->
+        assert req.method == :post
+        assert req.url.path =~ "/sso"
+        refute Request.get_query_param(req, "redirect_to")
+
+        assert %{
+                 "code_challenge" => challenge,
+                 "code_challenge_method" => "s256",
+                 "data" => %{},
+                 "gotrue_meta_security" => %{"captcha_token" => "123"},
+                 "provider_id" => "apple",
+                 "redirect_to" => "http://localhost:3000",
+                 "skip_http_redirect" => true
+               } = json.decode!(req.body)
+
+        assert is_binary(challenge)
+        refute challenge == ""
+
+        {:ok, %Finch.Response{status: 201, body: ~s({"url":"http://localhost:3000/sso"}), headers: []}}
       end)
 
       assert {:ok, "http://localhost:3000/sso"} = Auth.sign_in_with_sso(client, data)

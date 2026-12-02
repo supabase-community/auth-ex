@@ -81,6 +81,7 @@ defmodule Supabase.Auth.MFA do
 
   @behaviour Supabase.Auth.MFA.Behaviour
 
+  alias Supabase.Auth
   alias Supabase.Auth.MFA.Behaviour, as: MFABehaviour
   alias Supabase.Auth.MFAHandler
   alias Supabase.Auth.Schemas.MFA.ChallengeAndVerifyParams
@@ -376,7 +377,10 @@ defmodule Supabase.Auth.MFA do
     * `:totp` - Verified TOTP factors only
     * `:phone` - Verified Phone factors only
     * `:webauthn` - Verified WebAuthn factors only
-  * `{:error, error}` - Failed to retrieve factors
+  * `{:error, error}` - Failed to retrieve factors or the current user
+
+  This function fetches the current user from the server, so newly enrolled
+  factors are reflected in the result.
 
   ## Examples
 
@@ -391,37 +395,37 @@ defmodule Supabase.Auth.MFA do
   """
   @spec list_factors(Client.t(), Session.t()) ::
           {:ok, MFABehaviour.factors_list()} | {:error, term()}
-  def list_factors(%Client{} = _client, %Session{} = session) do
-    factors = session.user.factors || []
+  def list_factors(%Client{} = client, %Session{} = session) do
+    with {:ok, %User{factors: factors}} <- Auth.get_user(client, session) do
+      parsed_factors =
+        (factors || [])
+        |> Enum.map(&parse_factor_from_user/1)
+        |> Enum.filter(&match?({:ok, _}, &1))
+        |> Enum.map(fn {:ok, factor} -> factor end)
 
-    parsed_factors =
-      factors
-      |> Enum.map(&parse_factor_from_user/1)
-      |> Enum.filter(&match?({:ok, _}, &1))
-      |> Enum.map(fn {:ok, factor} -> factor end)
+      totp_factors =
+        Enum.filter(parsed_factors, fn f ->
+          f.factor_type == :totp and f.status == :verified
+        end)
 
-    totp_factors =
-      Enum.filter(parsed_factors, fn f ->
-        f.factor_type == :totp and f.status == :verified
-      end)
+      phone_factors =
+        Enum.filter(parsed_factors, fn f ->
+          f.factor_type == :phone and f.status == :verified
+        end)
 
-    phone_factors =
-      Enum.filter(parsed_factors, fn f ->
-        f.factor_type == :phone and f.status == :verified
-      end)
+      webauthn_factors =
+        Enum.filter(parsed_factors, fn f ->
+          f.factor_type == :webauthn and f.status == :verified
+        end)
 
-    webauthn_factors =
-      Enum.filter(parsed_factors, fn f ->
-        f.factor_type == :webauthn and f.status == :verified
-      end)
-
-    {:ok,
-     %{
-       all: parsed_factors,
-       totp: totp_factors,
-       phone: phone_factors,
-       webauthn: webauthn_factors
-     }}
+      {:ok,
+       %{
+         all: parsed_factors,
+         totp: totp_factors,
+         phone: phone_factors,
+         webauthn: webauthn_factors
+       }}
+    end
   end
 
   @doc """
@@ -431,9 +435,9 @@ defmodule Supabase.Auth.MFA do
   - **AAL1**: Single-factor authentication (password, magic link, OAuth)
   - **AAL2**: Multi-factor authentication (at least one verified MFA factor)
 
-  This function extracts AAL information from the session's JWT claims without
-  making an API call. It also determines the next achievable AAL based on the
-  user's enrolled factors.
+  This function decodes AAL information locally from the session's JWT claims
+  and fetches the user's factors from the server to determine the next achievable
+  AAL. Errors retrieving the user are propagated.
 
   ## Parameters
 
@@ -446,7 +450,7 @@ defmodule Supabase.Auth.MFA do
     * `:current_level` - Current AAL (`:aal1`, `:aal2`, or `nil`)
     * `:next_level` - Next achievable AAL (`:aal1`, `:aal2`, or `nil`)
     * `:current_authentication_methods` - List of authentication method references from JWT `amr` claim
-  * `{:error, error}` - Failed to parse AAL information
+  * `{:error, error}` - Failed to decode the JWT or retrieve the current user
 
   ## Examples
 
@@ -454,7 +458,7 @@ defmodule Supabase.Auth.MFA do
       iex> Supabase.Auth.MFA.get_authenticator_assurance_level(client, session)
       {:ok, %{
         current_level: :aal1,
-        next_level: :aal2,
+        next_level: :aal1,
         current_authentication_methods: ["password"]
       }}
 
@@ -468,19 +472,21 @@ defmodule Supabase.Auth.MFA do
 
   ## Note
 
-  This function does not make an HTTP request. It decodes the JWT token from
-  the session to extract AAL claims.
+  The JWT is decoded locally, but the user's factors are fetched from the server.
+  Errors retrieving the user are propagated.
   """
+
   @spec get_authenticator_assurance_level(Client.t(), Session.t()) ::
           {:ok, MFABehaviour.aal_response()} | {:error, term()}
-  def get_authenticator_assurance_level(%Client{} = _client, %Session{} = session) do
-    with {:ok, claims} <- decode_jwt_claims(session.access_token) do
+  def get_authenticator_assurance_level(%Client{} = client, %Session{} = session) do
+    with {:ok, claims} <- decode_jwt_claims(session.access_token),
+         {:ok, %User{factors: factors}} <- Auth.get_user(client, session) do
       current_level = parse_aal_level(claims["aal"])
       amr = claims["amr"] || []
 
       # Determine next level based on user's factors
       has_verified_factors =
-        Enum.any?(session.user.factors, fn factor -> factor.status == :verified end)
+        Enum.any?(factors || [], fn factor -> factor.status == :verified end)
 
       next_level =
         cond do

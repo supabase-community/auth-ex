@@ -33,6 +33,7 @@ defmodule Supabase.Auth.Schemas.SignInRequest do
     field(:signature, :string)
     field(:code_challenge, :string)
     field(:code_challenge_method, :string)
+    field(:skip_http_redirect, :boolean)
 
     embeds_one :gotrue_meta_security, AuthMetaSecurity, primary_key: false do
       @moduledoc false
@@ -53,11 +54,22 @@ defmodule Supabase.Auth.Schemas.SignInRequest do
   end
 
   def create(%SignInWithSSO{} = signin, code_challenge, code_method) do
-    attrs = SignInWithSSO.to_sign_in_params(signin, code_challenge, code_method)
+    attrs =
+      signin
+      |> SignInWithSSO.to_sign_in_params(code_challenge, code_method)
+      |> Map.put(:skip_http_redirect, true)
+
     gotrue_meta = %__MODULE__.AuthMetaSecurity{captcha_token: signin.options.captcha_token}
 
     %__MODULE__{}
-    |> cast(attrs, [:provider_id, :domain])
+    |> cast(attrs, [
+      :provider_id,
+      :domain,
+      :redirect_to,
+      :code_challenge,
+      :code_challenge_method,
+      :skip_http_redirect
+    ])
     |> put_embed(:gotrue_meta_security, gotrue_meta, required: true)
     |> validate_required_inclusion([:provider_id, :domain])
     |> apply_action(:insert)
@@ -75,11 +87,22 @@ defmodule Supabase.Auth.Schemas.SignInRequest do
   end
 
   def create(%SignInWithSSO{} = signin) do
-    attrs = SignInWithSSO.to_sign_in_params(signin)
+    attrs =
+      signin
+      |> SignInWithSSO.to_sign_in_params()
+      |> Map.put(:skip_http_redirect, true)
+
     gotrue_meta = %__MODULE__.AuthMetaSecurity{captcha_token: signin.options.captcha_token}
 
     %__MODULE__{}
-    |> cast(attrs, [:provider_id, :domain])
+    |> cast(attrs, [
+      :provider_id,
+      :domain,
+      :redirect_to,
+      :code_challenge,
+      :code_challenge_method,
+      :skip_http_redirect
+    ])
     |> put_embed(:gotrue_meta_security, gotrue_meta, required: true)
     |> validate_required_inclusion([:provider_id, :domain])
     |> apply_action(:insert)
@@ -135,11 +158,19 @@ defmodule Supabase.Auth.Schemas.SignInRequest do
     alias Supabase.Auth.Schemas.SignInRequest
 
     def encode(%SignInRequest{} = request, _) do
-      request
-      |> Map.from_struct()
-      |> Map.filter(fn {_k, v} -> not is_nil(v) end)
-      |> Map.delete(:redirect_to)
-      |> Supabase.encode_json()
+      fields =
+        request
+        |> Map.from_struct()
+        |> Map.filter(fn {_k, v} -> not is_nil(v) end)
+
+      fields =
+        if request.skip_http_redirect do
+          fields
+        else
+          Map.delete(fields, :redirect_to)
+        end
+
+      Supabase.encode_json(fields)
     end
   end
 end
